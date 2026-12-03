@@ -1,0 +1,29 @@
+services:
+  claudeshare:
+    build: .
+    image: claudeshare:latest
+    container_name: claudeshare
+    restart: unless-stopped
+    volumes:
+      - ./data:/data
+    mem_limit: 192m
+    networks:
+      - proxy
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=proxy
+      - traefik.http.services.claudeshare.loadbalancer.server.port=8000
+      # Panel y API de admin: login único de tinyauth (sso.zenidx.com).
+      - traefik.http.routers.claudeshare.entrypoints=web
+      - traefik.http.routers.claudeshare.rule=Host(`claude.zenidx.com`)
+      - traefik.http.routers.claudeshare.middlewares=tinyauth@docker
+      - traefik.http.routers.claudeshare.service=claudeshare
+      # Rutas de los dispositivos: van con su token, sin tinyauth.
+      - traefik.http.routers.claudeshare-api.entrypoints=web
+      - traefik.http.routers.claudeshare-api.rule=Host(`claude.zenidx.com`) && (Path(`/api/report`) || Path(`/api/status`) || Path(`/health`))
+      - traefik.http.routers.claudeshare-api.priority=100
+      - traefik.http.routers.claudeshare-api.service=claudeshare
+
+networks:
+  proxy:
+    external: true

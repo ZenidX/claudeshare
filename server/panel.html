@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ClaudeShare</title>
+<style>
+  :root { --bg:#fafaf8; --fg:#1d1d1b; --muted:#6b6b66; --line:#e3e2dc; --free:#ecebe5; --card:#fff; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#161614; --fg:#ecebe5; --muted:#9a9a92; --line:#2e2d29; --free:#2a2925; --card:#1e1e1b; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  .bar { display:flex; height: 28px; border-radius: 6px; overflow:hidden; background: var(--free); }
+  .bar div { height:100%; }
+  .legend { display:flex; flex-wrap:wrap; gap: 6px 16px; margin: 10px 0 28px; font-size: 14px; }
+  .legend span::before { content:""; display:inline-block; width:10px; height:10px; border-radius:2px;
+    margin-right:6px; background: var(--c); }
+  .big { font-size: 32px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  table { width:100%; border-collapse: collapse; background: var(--card); border:1px solid var(--line); border-radius:8px; }
+  th, td { text-align:left; padding: 8px 10px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  th { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 500; }
+  tr:last-child td { border-bottom: 0; }
+  .wrap { overflow-x:auto; }
+  input[type=number] { width: 70px; }
+  input, button { font: inherit; padding: 4px 8px; border-radius: 6px; border:1px solid var(--line);
+    background: var(--card); color: var(--fg); }
+  button { cursor:pointer; }
+  .blocked { color: #e15759; font-size: 13px; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:6px; }
+  form.new { display:flex; gap:8px; flex-wrap:wrap; margin: 20px 0; }
+  .token { font-family: ui-monospace, monospace; background: var(--free); padding: 10px; border-radius: 6px;
+    word-break: break-all; margin: 10px 0; }
+  .note { color: var(--muted); font-size: 13px; margin-top: 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Uso semanal de la cuenta</h1>
+  <p class="sub" id="sub">Cargando…</p>
+  <div class="big" id="pct">–</div>
+  <div class="bar" id="bar" role="img" aria-label="Reparto del uso semanal"></div>
+  <div class="legend" id="legend"></div>
+
+  <div class="wrap">
+  <table>
+    <thead><tr><th>Dispositivo</th><th>% semana</th><th>Coste est.</th><th>Cuota %</th><th>Visto</th><th>Estado</th><th></th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  </div>
+
+  <form class="new" id="new">
+    <input name="name" placeholder="Nombre (p. ej. Pau portátil)" required maxlength="40">
+    <input name="quota" type="number" min="0" max="100" step="1" placeholder="Cuota %">
+    <button>Dar de alta</button>
+  </form>
+  <div id="tokenbox"></div>
+
+  <p class="note">Estimación: el coste lo calcula cada Claude Code en local y el % de la cuenta llega con un decimal.
+  «Otros» es lo que ha subido el % semanal sin que ningún dispositivo con el plugin lo haya gastado:
+  alguien usando la cuenta sin plugin. La cuota no bloquea a nadie: solo se marca aquí en rojo y el plugin le avisa una vez por semana.</p>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const ago = ts => {
+  if (!ts) return "nunca";
+  const m = Math.round((Date.now()/1000 - ts) / 60);
+  return m < 1 ? "ahora" : m < 60 ? `hace ${m} min` : m < 1440 ? `hace ${Math.round(m/60)} h` : `hace ${Math.round(m/1440)} d`;
+};
+const fmtDate = s => s ? new Date(s).toLocaleString("es-ES", {weekday:"short", day:"numeric", hour:"2-digit", minute:"2-digit"}) : "–";
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, {headers: {"Content-Type": "application/json"}, ...opts});
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.status);
+  return r.json();
+}
+
+async function load() {
+  const s = await api("/api/admin/summary");
+  $("#pct").textContent = s.account_pct == null ? "sin datos" : `${s.account_pct}%`;
+  $("#sub").textContent = s.window_resets_at
+    ? `Se reinicia ${fmtDate(s.window_resets_at)} · ventana de 5 h: ${s.five_hour_pct ?? "–"}% · actualizado ${ago(s.updated_at)}`
+      + (s.pct_per_usd ? ` · calibración ${s.pct_per_usd}% por $` : " · calibrando")
+    : "Ningún dispositivo ha reportado todavía.";
+  const segs = s.devices.filter(d => d.used_pct > 0).map(d => ({name: d.name, pct: d.used_pct, color: d.color}));
+  if (s.others_pct > 0) segs.push({name: "otros", pct: s.others_pct, color: "#e15759"});
+  $("#bar").innerHTML = segs.map(g => `<div style="width:${g.pct}%;background:${g.color}" title="${g.name}: ${g.pct}%"></div>`).join("");
+  $("#legend").innerHTML = segs.map(g => `<span style="--c:${g.color}">${escapeHtml(g.name)} ${g.pct}%</span>`).join("")
+    + (s.account_pct != null ? `<span style="--c:var(--free)">libre ${Math.max(0, 100 - s.account_pct).toFixed(1)}%</span>` : "");
+  $("#rows").innerHTML = s.devices.map(d => `
+    <tr>
+      <td><span class="dot" style="background:${d.color}"></span>${escapeHtml(d.name)}</td>
+      <td>${d.used_pct}%</td>
+      <td>$${d.cost_usd.toFixed(2)}</td>
+      <td><input type="number" min="0" max="100" step="1" value="${d.quota_pct ?? ""}" placeholder="∞" data-quota="${d.id}"></td>
+      <td>${ago(d.last_seen)}</td>
+      <td>${d.blocked_reason ? `<span class="blocked">${escapeHtml(d.blocked_reason)}</span>` : "ok"}</td>
+      <td><button data-toggle="${d.id}" data-active="${d.active}">${d.active ? "Dar de baja" : "Reactivar"}</button>
+          <button data-rotate="${d.id}">Nuevo token</button></td>
+    </tr>`).join("") + (s.others_pct > 0 ? `<tr><td><span class="dot" style="background:#e15759"></span>otros (sin plugin)</td><td>${s.others_pct}%</td><td colspan="5"></td></tr>` : "");
+}
+
+function escapeHtml(t) { return String(t).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+
+function showToken(name, token) {
+  $("#tokenbox").innerHTML = `<p>Token de <b>${escapeHtml(name)}</b> (solo se muestra ahora). En su Claude Code: <code>/config</code> → claude-share → token.</p><div class="token">${token}</div>`;
+}
+
+document.addEventListener("change", async ev => {
+  const id = ev.target.dataset.quota;
+  if (!id) return;
+  const v = ev.target.value;
+  await api(`/api/admin/devices/${id}`, {method: "PATCH", body: JSON.stringify(v === "" ? {clear_quota: true} : {quota_pct: Number(v)})});
+  load();
+});
+document.addEventListener("click", async ev => {
+  const t = ev.target;
+  if (t.dataset.toggle) {
+    await api(`/api/admin/devices/${t.dataset.toggle}`, {method: "PATCH", body: JSON.stringify({active: t.dataset.active !== "true"})});
+    load();
+  } else if (t.dataset.rotate) {
+    if (!confirm("El token actual dejará de funcionar. ¿Seguir?")) return;
+    const r = await api(`/api/admin/devices/${t.dataset.rotate}/token`, {method: "POST"});
+    showToken(t.closest("tr").querySelector("td").textContent.trim(), r.token);
+  }
+});
+$("#new").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  try {
+    const r = await api("/api/admin/devices", {method: "POST", body: JSON.stringify({
+      name: f.get("name"), quota_pct: f.get("quota") === "" ? null : Number(f.get("quota"))})});
+    showToken(r.name, r.token);
+    ev.target.reset();
+    load();
+  } catch (e) { alert(e.message); }
+});
+load();
+setInterval(load, 30000);
+</script>
+</body>
+</html>

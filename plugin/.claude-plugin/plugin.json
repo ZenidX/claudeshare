@@ -1,0 +1,33 @@
+{
+  "name": "cuota-compartida",
+  "version": "0.2.0",
+  "description": "Envía en segundo plano el uso de Claude Code al servidor de la cuenta compartida, para ver el % semanal por dispositivo. No bloquea nada.",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "server_url": {
+      "type": "string",
+      "title": "Servidor",
+      "description": "URL del servidor ClaudeShare (p. ej. https://claude.zenidx.com)",
+      "required": false,
+      "default": ""
+    },
+    "token": {
+      "type": "string",
+      "title": "Token del dispositivo",
+      "description": "El token que te ha dado quien comparte la cuenta",
+      "sensitive": true,
+      "required": false,
+      "default": ""
+    },
+    "show_band": {
+      "type": "boolean",
+      "title": "Barra sobre el prompt",
+      "description": "Muestra el reparto semanal encima del prompt (desactivado por defecto)",
+      "default": false
+    }
+  },
+  "author": {
+    "name": "Xavi Lara"
+  },
+  "license": "MIT"
+}

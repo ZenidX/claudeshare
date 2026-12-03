@@ -1,0 +1,13 @@
+{
+  "name": "claudeshare",
+  "owner": {
+    "name": "Xavi Lara"
+  },
+  "plugins": [
+    {
+      "name": "cuota-compartida",
+      "source": "./plugin",
+      "description": "Envía en segundo plano el uso de Claude Code al servidor de la cuenta compartida, para ver el % semanal por dispositivo. No bloquea nada."
+    }
+  ]
+}
