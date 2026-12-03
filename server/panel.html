@@ -59,6 +59,16 @@
   </form>
   <div id="tokenbox"></div>
 
+  <h2 style="font-size:16px;margin:32px 0 8px">Tokens medidos (últimos 7 días, desde que hay plugin)</h2>
+  <div class="wrap"><table>
+    <thead><tr><th>Dispositivo</th><th>Modelo</th><th>Turnos</th><th>Generados</th><th>Caché escrita</th><th>Caché leída</th><th>Entrada</th></tr></thead>
+    <tbody id="tok"></tbody>
+  </table></div>
+
+  <h2 style="font-size:16px;margin:32px 0 8px">/stats de cada dispositivo (tokens por día)</h2>
+  <div id="stats"></div>
+  <p class="note"><a href="/api/admin/export" style="color:inherit">Descargar todos los datos (JSON)</a></p>
+
   <p class="note">Estimación: el coste lo calcula cada Claude Code en local y el % de la cuenta llega con un decimal.
   «Otros» es lo que ha subido el % semanal sin que ningún dispositivo con el plugin lo haya gastado, incluido lo gastado esta semana antes de instalarlo:
   alguien usando la cuenta sin plugin. La cuota no bloquea a nadie: solo se marca aquí en rojo y el plugin le avisa una vez por semana.</p>
@@ -103,6 +113,23 @@ async function load() {
     </tr>`).join("") + (s.others_pct > 0 ? `<tr><td><span class="dot" style="background:#e15759"></span>otros (sin plugin)</td><td>${s.others_pct}%</td><td colspan="5"></td></tr>` : "");
 }
 
+const M = n => n == null ? "–" : n >= 1e9 ? (n/1e9).toFixed(2)+" B" : n >= 1e6 ? (n/1e6).toFixed(1)+" M" : n >= 1e3 ? (n/1e3).toFixed(0)+" k" : String(n);
+
+async function loadTokens() {
+  const t = await api("/api/admin/tokens");
+  $("#tok").innerHTML = t.turns.length ? t.turns.map(r => `<tr><td>${escapeHtml(r.device)}</td><td>${escapeHtml(r.model)}</td>
+    <td>${r.turns}${r.subagent_turns ? ` (${r.subagent_turns} subag.)` : ""}</td><td>${M(r.output)}</td><td>${M(r.cache_write)}</td>
+    <td>${M(r.cache_read)}</td><td>${M(r.input)}</td></tr>`).join("")
+    : `<tr><td colspan="7">Aún no hay turnos registrados.</td></tr>`;
+  $("#stats").innerHTML = t.stats_daily.map(d => {
+    const models = [...new Set(d.days.flatMap(x => Object.keys(x.tokens_by_model || {})))];
+    return `<p style="margin:12px 0 6px"><b>${escapeHtml(d.device)}</b> · calculado hasta ${escapeHtml(d.last_computed_date || "?")} · recibido ${ago(d.received_at)}</p>
+    <div class="wrap"><table><thead><tr><th>Día</th>${models.map(m => `<th>${escapeHtml(m.replace("claude-",""))}</th>`).join("")}<th>Mensajes</th><th>Herramientas</th></tr></thead><tbody>
+    ${d.days.map(x => `<tr><td>${x.date}</td>${models.map(m => `<td>${M((x.tokens_by_model||{})[m])}</td>`).join("")}<td>${x.messages ?? "–"}</td><td>${x.tool_calls ?? "–"}</td></tr>`).join("")}
+    </tbody></table></div>`;
+  }).join("") || "<p>Ningún dispositivo ha enviado sus /stats todavía.</p>";
+}
+
 function escapeHtml(t) { return String(t).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 
 function showToken(name, token) {
@@ -139,7 +166,8 @@ $("#new").addEventListener("submit", async ev => {
   } catch (e) { alert(e.message); }
 });
 load();
-setInterval(load, 30000);
+loadTokens();
+setInterval(() => { load(); loadTokens(); }, 30000);
 </script>
 </body>
 </html>

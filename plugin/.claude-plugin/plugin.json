@@ -1,6 +1,6 @@
 {
   "name": "cuota-compartida",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Envía en segundo plano el uso de Claude Code al servidor de la cuenta compartida, para ver el % semanal por dispositivo. No bloquea nada.",
   "types": "./types/index.d.ts",
   "userConfig": {

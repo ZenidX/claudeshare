@@ -20,7 +20,7 @@ services:
       - traefik.http.routers.claudeshare.service=claudeshare
       # Rutas de los dispositivos: van con su token, sin tinyauth.
       - traefik.http.routers.claudeshare-api.entrypoints=web
-      - traefik.http.routers.claudeshare-api.rule=Host(`claude.zenidx.com`) && (Path(`/api/report`) || Path(`/api/status`) || Path(`/health`))
+      - traefik.http.routers.claudeshare-api.rule=Host(`claude.zenidx.com`) && (Path(`/api/report`) || Path(`/api/status`) || Path(`/api/stats`) || Path(`/health`))
       - traefik.http.routers.claudeshare-api.priority=100
       - traefik.http.routers.claudeshare-api.service=claudeshare
 

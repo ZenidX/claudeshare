@@ -14,6 +14,7 @@ cuenta llega con un decimal como mucho.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import secrets
 import sqlite3
@@ -62,7 +63,43 @@ CREATE TABLE IF NOT EXISTS reports (
 );
 CREATE INDEX IF NOT EXISTS reports_window ON reports(resets7, ts);
 CREATE INDEX IF NOT EXISTS reports_session ON reports(device_id, session_id, ts);
+-- Cada turno (y cada subagente) con sus tokens por modelo, tal como lo da Claude Code.
+CREATE TABLE IF NOT EXISTS turns (
+  id INTEGER PRIMARY KEY,
+  device_id INTEGER NOT NULL REFERENCES devices(id),
+  received_at REAL NOT NULL,
+  session_id TEXT NOT NULL,
+  turn_id TEXT NOT NULL,
+  agent_id TEXT,
+  ended_at REAL,                -- ms epoch del cliente
+  duration_ms REAL,
+  reason TEXT,
+  model TEXT,
+  input_tokens INTEGER,
+  output_tokens INTEGER,
+  cache_read_input_tokens INTEGER,
+  cache_creation_input_tokens INTEGER,
+  ephemeral_5m_input_tokens INTEGER,
+  ephemeral_1h_input_tokens INTEGER,
+  UNIQUE(device_id, session_id, turn_id, agent_id)
+);
+CREATE INDEX IF NOT EXISTS turns_device_ts ON turns(device_id, received_at);
+-- Copias del stats-cache.json de cada dispositivo (lo que enseña /stats).
+CREATE TABLE IF NOT EXISTS stats_snapshots (
+  id INTEGER PRIMARY KEY,
+  device_id INTEGER NOT NULL REFERENCES devices(id),
+  received_at REAL NOT NULL,
+  last_computed_date TEXT,
+  stats TEXT NOT NULL,
+  UNIQUE(device_id, last_computed_date)
+);
 """
+
+# Columnas añadidas después de la primera versión.
+MIGRATIONS = [
+    "ALTER TABLE reports ADD COLUMN raw TEXT",
+    "ALTER TABLE reports ADD COLUMN client_version TEXT",
+]
 
 PALETTE = ["#4e79a7", "#f28e2b", "#59a14f", "#b07aa1", "#edc948",
            "#76b7b2", "#ff9da7", "#9c755f", "#e15759", "#bab0ac"]
@@ -83,6 +120,11 @@ def db():
 
 with db() as _c:
     _c.executescript(SCHEMA)
+    for _m in MIGRATIONS:
+        try:
+            _c.execute(_m)
+        except sqlite3.OperationalError:
+            pass  # ya aplicada
 
 
 def hash_token(token: str) -> str:
@@ -220,10 +262,27 @@ class RateLimit(BaseModel):
     resetsAt: str | None = None
 
 
+class Turn(BaseModel):
+    turn_id: str = Field(max_length=128)
+    agent_id: str | None = Field(default=None, max_length=128)
+    ended_at: float | None = None
+    duration_ms: float | None = None
+    reason: str | None = Field(default=None, max_length=32)
+    model: str | None = Field(default=None, max_length=128)
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_input_tokens: int = 0
+    cache_creation_input_tokens: int = 0
+    ephemeral_5m_input_tokens: int | None = None
+    ephemeral_1h_input_tokens: int | None = None
+
+
 class Report(BaseModel):
     session_id: str = Field(max_length=128)
     cost_usd: float = Field(ge=0)
     rate_limits: list[RateLimit] = []
+    turns: list[Turn] = Field(default=[], max_length=1000)
+    client_version: str | None = Field(default=None, max_length=64)
 
 
 @app.post("/api/report")
@@ -231,6 +290,7 @@ def report(body: Report, device=Depends(device_from_token)):
     now = time.time()
     lim = {r.kind: r for r in body.rate_limits}
     s7, s5 = lim.get("seven_day"), lim.get("five_hour")
+    raw = json.dumps([r.model_dump() for r in body.rate_limits])
     with db() as con:
         prev = con.execute("SELECT cost_usd FROM reports WHERE device_id=? AND session_id=? "
                            "ORDER BY ts DESC LIMIT 1", (device["id"], body.session_id)).fetchone()
@@ -238,12 +298,39 @@ def report(body: Report, device=Depends(device_from_token)):
         if delta < 0:  # /clear u otra sesión con el mismo id: empieza de nuevo
             delta = body.cost_usd
         con.execute("INSERT INTO reports(device_id, ts, session_id, cost_usd, cost_delta, "
-                    "pct7, resets7, pct5, resets5) VALUES (?,?,?,?,?,?,?,?,?)",
+                    "pct7, resets7, pct5, resets5, raw, client_version) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                     (device["id"], now, body.session_id, body.cost_usd, delta,
                      s7.percentUsed if s7 else None, s7.resetsAt if s7 else None,
-                     s5.percentUsed if s5 else None, s5.resetsAt if s5 else None))
+                     s5.percentUsed if s5 else None, s5.resetsAt if s5 else None,
+                     raw, body.client_version))
+        con.executemany(
+            "INSERT OR IGNORE INTO turns(device_id, received_at, session_id, turn_id, agent_id, "
+            "ended_at, duration_ms, reason, model, input_tokens, output_tokens, "
+            "cache_read_input_tokens, cache_creation_input_tokens, ephemeral_5m_input_tokens, "
+            "ephemeral_1h_input_tokens) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            [(device["id"], now, body.session_id, t.turn_id, t.agent_id or "", t.ended_at,
+              t.duration_ms, t.reason, t.model, t.input_tokens, t.output_tokens,
+              t.cache_read_input_tokens, t.cache_creation_input_tokens,
+              t.ephemeral_5m_input_tokens, t.ephemeral_1h_input_tokens) for t in body.turns])
         con.execute("UPDATE devices SET last_seen=? WHERE id=?", (now, device["id"]))
         return public_status(con, device["id"])
+
+
+class StatsIn(BaseModel):
+    stats: dict
+
+
+@app.post("/api/stats")
+def stats_upload(body: StatsIn, device=Depends(device_from_token)):
+    raw = json.dumps(body.stats)
+    if len(raw) > 2_000_000:
+        raise HTTPException(413, "stats demasiado grandes")
+    with db() as con:
+        con.execute("INSERT INTO stats_snapshots(device_id, received_at, last_computed_date, stats) "
+                    "VALUES (?,?,?,?) ON CONFLICT(device_id, last_computed_date) DO UPDATE SET "
+                    "received_at=excluded.received_at, stats=excluded.stats",
+                    (device["id"], time.time(), str(body.stats.get("lastComputedDate")), raw))
+    return {"ok": True}
 
 
 @app.get("/api/status")
@@ -317,6 +404,51 @@ def rotate_token(device_id: int):
     with db() as con:
         con.execute("UPDATE devices SET token_hash=? WHERE id=?", (hash_token(token), device_id))
     return {"token": token}
+
+
+@app.get("/api/admin/tokens", dependencies=[Depends(admin)])
+def admin_tokens(days: int = 7):
+    """Tokens medidos por dispositivo y modelo (turnos) y el /stats diario de cada uno."""
+    since = time.time() - days * 86400
+    with db() as con:
+        names = {r["id"]: r["name"] for r in con.execute("SELECT id, name FROM devices")}
+        turns = [dict(r, device=names.get(r["device_id"])) for r in con.execute(
+            "SELECT device_id, model, COUNT(*) AS turns, SUM(agent_id != '') AS subagent_turns, "
+            "SUM(input_tokens) AS input, SUM(output_tokens) AS output, "
+            "SUM(cache_read_input_tokens) AS cache_read, "
+            "SUM(cache_creation_input_tokens) AS cache_write "
+            "FROM turns WHERE received_at >= ? GROUP BY device_id, model "
+            "ORDER BY device_id, output DESC", (since,))]
+        daily = []
+        for r in con.execute(
+                "SELECT s.device_id, s.stats, s.received_at FROM stats_snapshots s JOIN ("
+                "SELECT device_id, MAX(received_at) m FROM stats_snapshots GROUP BY device_id) x "
+                "ON s.device_id = x.device_id AND s.received_at = x.m"):
+            st = json.loads(r["stats"])
+            rows = {d["date"]: {"tokens_by_model": d.get("tokensByModel", {})}
+                    for d in st.get("dailyModelTokens", [])[-days - 1:]}
+            for d in st.get("dailyActivity", [])[-days - 1:]:
+                rows.setdefault(d["date"], {}).update(messages=d.get("messageCount"),
+                                                       tool_calls=d.get("toolCallCount"))
+            daily.append({"device": names.get(r["device_id"]), "received_at": r["received_at"],
+                          "last_computed_date": st.get("lastComputedDate"),
+                          "days": [{"date": k, **v} for k, v in sorted(rows.items())]})
+    return {"turns": turns, "stats_daily": daily}
+
+
+@app.get("/api/admin/export", dependencies=[Depends(admin)])
+def admin_export():
+    """Todo lo guardado, sin los hashes de los tokens."""
+    with db() as con:
+        out = {}
+        for table in ("devices", "reports", "turns", "stats_snapshots"):
+            rows = [dict(r) for r in con.execute(f"SELECT * FROM {table}")]
+            for row in rows:
+                row.pop("token_hash", None)
+                if table == "stats_snapshots":
+                    row["stats"] = json.loads(row["stats"])
+            out[table] = rows
+    return out
 
 
 @app.get("/", response_class=HTMLResponse, dependencies=[Depends(admin)])
