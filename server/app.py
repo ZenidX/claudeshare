@@ -194,9 +194,14 @@ def attribute(rows: list[sqlite3.Row], used: dict, cost: dict) -> tuple[float, f
     k = statistics.median(ratios) if len(ratios) >= 3 else None
 
     others = 0.0
-    for dpct, c, _gap in intervals:
+    for i, (dpct, c, _gap) in enumerate(intervals):
         spent = sum(c.values())
         if dpct <= 0:
+            continue
+        if i == 0:
+            # La primera lectura de la semana trae todo lo gastado antes de que
+            # nadie con plugin reportara: no se puede saber de quién es.
+            others += dpct
             continue
         if spent <= 0:
             others += dpct
